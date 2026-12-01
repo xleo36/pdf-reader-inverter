@@ -2,13 +2,13 @@
 
 A lightweight, native desktop PDF reader written in pure Rust (`pdfium-render` + `eframe`/`egui`), designed specifically for reading lecture slides in dark mode.
 
-## My usecase
+## Why I Built This
 
-I have an oled monitor and when i study i love to convert my pdf slides into dark mode.
-However i wanted this feature into a pdf reader, and i never found one with the minimal features that i need, so i built one.
+I have an OLED monitor, and when I study I love reading my PDF slides in dark mode.
+I wanted this built into a lightweight PDF reader with just the minimal features I needed, and I never found one that fit—so I built it myself.
 
-The other principle that my project builds on is that there is a perfect full-screen mode to reduce burn-in risk from static images of buttons and layouts.
-There is also a new experimental feature that lets you apply a fixed mask to a position of your pdf, so for example, if in your pdf the page number is in a fixed position, and you hate it as much as i do, you can create a patch to mask that area on the slides.
+Another core goal of this project is a true borderless fullscreen mode to reduce burn-in risk from static UI elements like toolbars, buttons, and window chrome.
+There is also an experimental masking feature that lets you place a fixed patch over any area of your slides—so if your deck has a static page number or corner logo and you hate it as much as I do, you can cover it up cleanly across every slide.
 
 ## Features
 
