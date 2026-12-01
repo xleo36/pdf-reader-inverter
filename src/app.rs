@@ -6,7 +6,9 @@ use eframe::egui;
 use egui::scroll_area::ScrollBarVisibility;
 
 use crate::invert;
+use crate::mask::{DragMode, MaskPatch};
 use crate::pdf::{PdfEngine, RenderedSlide};
+use crate::thumbnails::{self, ThumbnailCache};
 
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 4.0;
@@ -33,6 +35,13 @@ pub struct SlideReaderApp {
     texture: Option<egui::TextureHandle>,
     texture_inverted: bool,
     error_message: Option<String>,
+    show_sidebar: bool,
+    scroll_sidebar_to_current: bool,
+    thumbnails: ThumbnailCache,
+    masks: Vec<MaskPatch>,
+    masks_visible: bool,
+    next_mask_id: u64,
+    active_mask_drag: Option<(u64, DragMode)>,
 }
 
 impl SlideReaderApp {
@@ -52,6 +61,13 @@ impl SlideReaderApp {
             texture: None,
             texture_inverted: true,
             error_message: None,
+            show_sidebar: true,
+            scroll_sidebar_to_current: false,
+            thumbnails: ThumbnailCache::new(),
+            masks: Vec::new(),
+            masks_visible: true,
+            next_mask_id: 1,
+            active_mask_drag: None,
         };
 
         if let Some(path) = initial_pdf {
@@ -99,6 +115,9 @@ impl SlideReaderApp {
                     self.cached_render_key = None;
                     self.texture = None;
                     self.error_message = None;
+                    self.thumbnails.clear();
+                    self.scroll_sidebar_to_current = true;
+                    self.active_mask_drag = None;
                 }
                 Err(err) => {
                     self.error_message = Some(err);
@@ -111,6 +130,10 @@ impl SlideReaderApp {
     }
 
     fn go_to_page(&mut self, page_index: usize) {
+        self.go_to_page_with_scroll(page_index, true);
+    }
+
+    fn go_to_page_with_scroll(&mut self, page_index: usize, scroll_sidebar: bool) {
         let count = self.page_count();
         if count == 0 {
             return;
@@ -121,8 +144,32 @@ impl SlideReaderApp {
             self.cached_slide = None;
             self.cached_render_key = None;
             self.texture = None;
+            if scroll_sidebar {
+                self.scroll_sidebar_to_current = true;
+            }
         }
         self.page_jump_input = (self.current_page + 1).to_string();
+    }
+
+    fn add_mask_patch(&mut self) {
+        let id = self.next_mask_id;
+        self.next_mask_id += 1;
+        self.masks
+            .push(MaskPatch::default_bottom_right(id, self.masks.len()));
+        self.masks_visible = true;
+    }
+
+    fn toggle_masks(&mut self) {
+        if self.masks.is_empty() {
+            self.add_mask_patch();
+        } else {
+            self.masks_visible = !self.masks_visible;
+        }
+    }
+
+    fn clear_masks(&mut self) {
+        self.masks.clear();
+        self.active_mask_drag = None;
     }
 
     fn prev_page(&mut self) {
@@ -314,21 +361,24 @@ impl SlideReaderApp {
             return;
         }
 
-        let (next, prev, first, last, toggle_dark, fit) = ctx.input(|i| {
-            (
-                i.key_pressed(egui::Key::ArrowRight)
-                    || i.key_pressed(egui::Key::ArrowDown)
-                    || i.key_pressed(egui::Key::PageDown)
-                    || i.key_pressed(egui::Key::Space),
-                i.key_pressed(egui::Key::ArrowLeft)
-                    || i.key_pressed(egui::Key::ArrowUp)
-                    || i.key_pressed(egui::Key::PageUp),
-                i.key_pressed(egui::Key::Home),
-                i.key_pressed(egui::Key::End),
-                i.key_pressed(egui::Key::D) || i.key_pressed(egui::Key::I),
-                i.key_pressed(egui::Key::F),
-            )
-        });
+        let (next, prev, first, last, toggle_dark, fit, toggle_sidebar, toggle_masks) =
+            ctx.input(|i| {
+                (
+                    i.key_pressed(egui::Key::ArrowRight)
+                        || i.key_pressed(egui::Key::ArrowDown)
+                        || i.key_pressed(egui::Key::PageDown)
+                        || i.key_pressed(egui::Key::Space),
+                    i.key_pressed(egui::Key::ArrowLeft)
+                        || i.key_pressed(egui::Key::ArrowUp)
+                        || i.key_pressed(egui::Key::PageUp),
+                    i.key_pressed(egui::Key::Home),
+                    i.key_pressed(egui::Key::End),
+                    i.key_pressed(egui::Key::D) || i.key_pressed(egui::Key::I),
+                    i.key_pressed(egui::Key::F),
+                    i.key_pressed(egui::Key::S),
+                    i.key_pressed(egui::Key::M),
+                )
+            });
 
         if next {
             self.next_page();
@@ -345,6 +395,15 @@ impl SlideReaderApp {
         }
         if fit {
             self.reset_zoom();
+        }
+        if toggle_sidebar {
+            self.show_sidebar = !self.show_sidebar;
+            if self.show_sidebar {
+                self.scroll_sidebar_to_current = true;
+            }
+        }
+        if toggle_masks && self.has_document() {
+            self.toggle_masks();
         }
     }
 
@@ -379,6 +438,21 @@ impl SlideReaderApp {
 
                 let page_count = self.page_count();
                 let has_doc = page_count > 0;
+
+                ui.add_enabled_ui(has_doc, |ui| {
+                    if ui
+                        .selectable_label(self.show_sidebar, "Slides")
+                        .on_hover_text("Show/hide slide preview sidebar (S)")
+                        .clicked()
+                    {
+                        self.show_sidebar = !self.show_sidebar;
+                        if self.show_sidebar {
+                            self.scroll_sidebar_to_current = true;
+                        }
+                    }
+                });
+
+                ui.separator();
 
                 if ui
                     .add_enabled(has_doc && self.current_page > 0, egui::Button::new("Prev"))
@@ -457,6 +531,39 @@ impl SlideReaderApp {
                 ui.separator();
 
                 if ui
+                    .add_enabled(has_doc, egui::Button::new("+ Mask"))
+                    .on_hover_text(
+                        "Add a fixed resizable background patch to hide page numbers or logos (M)",
+                    )
+                    .clicked()
+                {
+                    self.add_mask_patch();
+                }
+
+                if !self.masks.is_empty() {
+                    if ui
+                        .selectable_label(
+                            self.masks_visible,
+                            format!("Masks ({})", self.masks.len()),
+                        )
+                        .on_hover_text("Show/hide mask patches (M)")
+                        .clicked()
+                    {
+                        self.masks_visible = !self.masks_visible;
+                    }
+
+                    if ui
+                        .button("Clear")
+                        .on_hover_text("Remove all mask patches")
+                        .clicked()
+                    {
+                        self.clear_masks();
+                    }
+                }
+
+                ui.separator();
+
+                if ui
                     .button("Fullscreen")
                     .on_hover_text(
                         "Enter fullscreen — hides toolbar, scrollbars & window bar (F11 / Alt+Enter, Esc to exit)",
@@ -476,6 +583,294 @@ impl SlideReaderApp {
             });
             ui.add_space(4.0);
         });
+    }
+
+    fn render_sidebar(&mut self, ctx: &egui::Context) {
+        let Ok(engine) = &self.engine else {
+            return;
+        };
+        let page_count = engine.page_count();
+        if page_count == 0 {
+            return;
+        }
+
+        let aspect = engine
+            .page_dimensions_pt(0)
+            .map(|(w, h)| (w / h.max(1.0)).clamp(0.5, 2.2))
+            .unwrap_or(16.0 / 9.0);
+
+        let current_page = self.current_page;
+        let dark_mode = self.dark_mode;
+        let scroll_to_current = self.scroll_sidebar_to_current;
+        self.scroll_sidebar_to_current = false;
+
+        let mut clicked_page: Option<usize> = None;
+
+        egui::SidePanel::left("slide_sidebar")
+            .resizable(true)
+            .default_width(210.0)
+            .min_width(150.0)
+            .max_width(340.0)
+            .show(ctx, |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.strong("Slides");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new(format!("{page_count} total")).weak());
+                    });
+                });
+                ui.separator();
+
+                let card_pad = 6.0;
+                let label_h = 18.0;
+                let thumb_w = (ui.available_width() - 24.0).max(80.0);
+                let thumb_h = (thumb_w / aspect).clamp(60.0, 220.0);
+                let row_height = thumb_h + label_h + card_pad * 2.0;
+
+                let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                if scroll_to_current {
+                    let row_step = row_height + ui.spacing().item_spacing.y;
+                    let view_h = ui.available_height();
+                    let target_y = (current_page as f32 * row_step) - (view_h - row_height) * 0.5;
+                    scroll = scroll.vertical_scroll_offset(target_y.max(0.0));
+                }
+
+                let mut thumb_budget = thumbnails::MAX_THUMBS_PER_FRAME;
+
+                scroll.show_rows(ui, row_height, page_count, |ui, row_range| {
+                    for idx in row_range {
+                        let card_size = egui::vec2(ui.available_width(), row_height);
+                        let (card_rect, response) =
+                            ui.allocate_exact_size(card_size, egui::Sense::click());
+
+                        let is_selected = idx == current_page;
+                        let card_bg = if is_selected {
+                            egui::Color32::from_rgb(38, 62, 92)
+                        } else if response.hovered() {
+                            egui::Color32::from_gray(42)
+                        } else {
+                            egui::Color32::from_gray(28)
+                        };
+
+                        ui.painter()
+                            .rect_filled(card_rect, egui::CornerRadius::same(4), card_bg);
+
+                        if is_selected {
+                            ui.painter().rect_stroke(
+                                card_rect,
+                                egui::CornerRadius::same(4),
+                                egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(100, 175, 255)),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+
+                        let inner = card_rect.shrink(card_pad);
+                        let img_area = egui::Rect::from_min_max(
+                            inner.min,
+                            egui::pos2(inner.max.x, (inner.max.y - label_h).max(inner.min.y + 1.0)),
+                        );
+
+                        if let Some(tex) = self.thumbnails.get_or_render(
+                            ctx,
+                            engine,
+                            idx,
+                            dark_mode,
+                            &mut thumb_budget,
+                        ) {
+                            let tex_size = tex.size_vec2();
+                            let tex_aspect = tex_size.x / tex_size.y.max(1.0);
+                            let area_w = img_area.width().max(1.0);
+                            let area_h = img_area.height().max(1.0);
+                            let (fit_w, fit_h) = if area_w / area_h > tex_aspect {
+                                (area_h * tex_aspect, area_h)
+                            } else {
+                                (area_w, area_w / tex_aspect)
+                            };
+                            let img_rect = egui::Rect::from_center_size(
+                                img_area.center(),
+                                egui::vec2(fit_w, fit_h),
+                            );
+                            ui.painter().image(
+                                tex.id(),
+                                img_rect,
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                ),
+                                egui::Color32::WHITE,
+                            );
+                            ui.painter().rect_stroke(
+                                img_rect,
+                                egui::CornerRadius::ZERO,
+                                egui::Stroke::new(1.0_f32, egui::Color32::from_gray(70)),
+                                egui::StrokeKind::Inside,
+                            );
+                        } else {
+                            let placeholder_color = if dark_mode {
+                                egui::Color32::from_gray(16)
+                            } else {
+                                egui::Color32::from_gray(225)
+                            };
+                            ui.painter().rect_filled(
+                                img_area,
+                                egui::CornerRadius::same(2),
+                                placeholder_color,
+                            );
+                        }
+
+                        let label_pos =
+                            egui::pos2(card_rect.center().x, inner.max.y - label_h * 0.5 + 2.0);
+                        let label_color = if is_selected {
+                            egui::Color32::from_rgb(160, 210, 255)
+                        } else {
+                            egui::Color32::from_gray(205)
+                        };
+                        ui.painter().text(
+                            label_pos,
+                            egui::Align2::CENTER_CENTER,
+                            format!("Slide {}", idx + 1),
+                            egui::FontId::proportional(12.0),
+                            label_color,
+                        );
+
+                        if response.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if response.clicked() {
+                            clicked_page = Some(idx);
+                        }
+                    }
+                });
+            });
+
+        if let Some(page) = clicked_page {
+            self.go_to_page_with_scroll(page, false);
+        }
+    }
+
+    fn render_masks(&mut self, ui: &mut egui::Ui, slide_rect: egui::Rect, is_fullscreen: bool) {
+        if !self.masks_visible || self.masks.is_empty() {
+            return;
+        }
+
+        let mask_fill = if self.dark_mode {
+            egui::Color32::BLACK
+        } else {
+            egui::Color32::WHITE
+        };
+
+        if is_fullscreen {
+            let painter = ui.painter();
+            for patch in &self.masks {
+                let draw_rect = patch.to_screen_rect(slide_rect).intersect(slide_rect);
+                painter.rect_filled(draw_rect, egui::CornerRadius::ZERO, mask_fill);
+            }
+            return;
+        }
+
+        let mut remove_id: Option<u64> = None;
+
+        for patch in &mut self.masks {
+            let rect = patch.to_screen_rect(slide_rect);
+            let id = ui.make_persistent_id(("mask_patch", patch.id));
+            let response = ui.interact(rect, id, egui::Sense::click_and_drag());
+
+            if response.drag_started() {
+                let pointer_pos = ui
+                    .input(|i| i.pointer.interact_pos())
+                    .unwrap_or_else(|| rect.center());
+                let mode = MaskPatch::hit_test_drag_mode(rect, pointer_pos);
+                self.active_mask_drag = Some((patch.id, mode));
+            }
+
+            if response.dragged() {
+                if let Some((active_id, mode)) = self.active_mask_drag {
+                    if active_id == patch.id {
+                        let delta = response.drag_delta();
+                        let dx_norm = delta.x / slide_rect.width().max(1.0);
+                        let dy_norm = delta.y / slide_rect.height().max(1.0);
+                        patch.apply_drag(mode, dx_norm, dy_norm);
+                    }
+                }
+            }
+
+            if response.drag_stopped()
+                && self
+                    .active_mask_drag
+                    .is_some_and(|(active_id, _)| active_id == patch.id)
+            {
+                self.active_mask_drag = None;
+            }
+
+            if response.secondary_clicked() {
+                remove_id = Some(patch.id);
+            }
+
+            let dragging_this = self
+                .active_mask_drag
+                .filter(|(active_id, _)| *active_id == patch.id);
+
+            if let Some((_, mode)) = dragging_this {
+                ui.ctx()
+                    .set_cursor_icon(MaskPatch::cursor_for_mode(mode, true));
+            } else if response.hovered() {
+                if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                    let mode = MaskPatch::hit_test_drag_mode(rect, pos);
+                    ui.ctx()
+                        .set_cursor_icon(MaskPatch::cursor_for_mode(mode, false));
+                }
+            }
+
+            let draw_rect = patch.to_screen_rect(slide_rect).intersect(slide_rect);
+            let is_active = dragging_this.is_some() || response.hovered();
+            let border_color = if is_active {
+                egui::Color32::from_rgb(90, 180, 255)
+            } else if self.dark_mode {
+                egui::Color32::from_rgba_unmultiplied(180, 180, 180, 175)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(70, 70, 70, 175)
+            };
+
+            {
+                let painter = ui.painter();
+                painter.rect_filled(draw_rect, egui::CornerRadius::ZERO, mask_fill);
+                painter.rect_stroke(
+                    draw_rect,
+                    egui::CornerRadius::ZERO,
+                    egui::Stroke::new(if is_active { 1.5_f32 } else { 1.0_f32 }, border_color),
+                    egui::StrokeKind::Inside,
+                );
+
+                if draw_rect.width() >= 14.0 && draw_rect.height() >= 14.0 {
+                    let br = draw_rect.right_bottom();
+                    let grip_stroke = egui::Stroke::new(1.0_f32, border_color);
+                    painter.line_segment(
+                        [br - egui::vec2(8.0, 2.0), br - egui::vec2(2.0, 8.0)],
+                        grip_stroke,
+                    );
+                    painter.line_segment(
+                        [br - egui::vec2(5.0, 2.0), br - egui::vec2(2.0, 5.0)],
+                        grip_stroke,
+                    );
+                }
+            }
+
+            if self.active_mask_drag.is_none() {
+                response.on_hover_text(
+                    "Mask patch: drag inside to move, drag edges/corners to resize, right-click to remove.\nBorders disappear automatically in Fullscreen (F11).",
+                );
+            }
+        }
+
+        if let Some(id) = remove_id {
+            self.masks.retain(|patch| patch.id != id);
+            if self
+                .active_mask_drag
+                .is_some_and(|(active_id, _)| active_id == id)
+            {
+                self.active_mask_drag = None;
+            }
+        }
     }
 
     fn render_canvas(&mut self, ctx: &egui::Context, is_fullscreen: bool) {
@@ -539,7 +934,7 @@ impl SlideReaderApp {
                         ui.label(
                             egui::RichText::new(
                                 "Tip: You can also drag and drop a .pdf file here.\n\
-                                 Shortcuts: Left/Right arrows = Navigate slides | D/I = Toggle Dark Mode | F = Fit | F11 = Fullscreen (Esc to exit) | Ctrl+Scroll = Zoom",
+                                 Shortcuts: Left/Right = Navigate | S = Slide previews | D/I = Dark Mode | M = Mask patch | F = Fit | F11 = Fullscreen (Esc to exit)",
                             )
                             .weak(),
                         );
@@ -556,6 +951,7 @@ impl SlideReaderApp {
             let Some(texture) = &self.texture else {
                 return;
             };
+            let tex_id = texture.id();
 
             let scroll_bar_visibility = if is_fullscreen {
                 ScrollBarVisibility::AlwaysHidden
@@ -571,6 +967,7 @@ impl SlideReaderApp {
                     let avail = ui.available_size();
                     let pad_x = ((avail.x - display_size.x) * 0.5).max(margin);
                     let pad_y = ((avail.y - display_size.y) * 0.5).max(margin);
+                    let mut slide_rect_out: Option<egui::Rect> = None;
 
                     if pad_y > 0.0 {
                         ui.add_space(pad_y);
@@ -579,14 +976,19 @@ impl SlideReaderApp {
                         if pad_x > 0.0 {
                             ui.add_space(pad_x);
                         }
-                        let sized_tex = egui::load::SizedTexture::new(texture.id(), display_size);
-                        ui.add(egui::Image::from_texture(sized_tex));
+                        let sized_tex = egui::load::SizedTexture::new(tex_id, display_size);
+                        let img_resp = ui.add(egui::Image::from_texture(sized_tex));
+                        slide_rect_out = Some(img_resp.rect);
                         if pad_x > 0.0 {
                             ui.add_space(pad_x);
                         }
                     });
                     if pad_y > 0.0 {
                         ui.add_space(pad_y);
+                    }
+
+                    if let Some(slide_rect) = slide_rect_out {
+                        self.render_masks(ui, slide_rect, is_fullscreen);
                     }
                 });
         });
@@ -599,6 +1001,9 @@ impl eframe::App for SlideReaderApp {
         let is_fullscreen = Self::is_fullscreen(ctx);
         if !is_fullscreen {
             self.render_toolbar(ctx);
+            if self.show_sidebar && self.has_document() {
+                self.render_sidebar(ctx);
+            }
         }
         self.render_canvas(ctx, is_fullscreen);
     }

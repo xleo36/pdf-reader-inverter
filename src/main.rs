@@ -2,7 +2,9 @@
 
 mod app;
 mod invert;
+mod mask;
 mod pdf;
+mod thumbnails;
 
 use std::path::PathBuf;
 
