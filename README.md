@@ -2,12 +2,21 @@
 
 A lightweight, native desktop PDF reader written in pure Rust (`pdfium-render` + `eframe`/`egui`), designed specifically for reading lecture slides in dark mode.
 
+## My usecase
+
+I have an oled monitor and when i study i love to convert my pdf slides into dark mode.
+However i wanted this feature into a pdf reader, and i never found one with the minimal features that i need, so i built one.
+
+The other principle that my project builds on is that there is a perfect full-screen mode to reduce burn-in risk from static images of buttons and layouts.
+There is also a new experimental feature that lets you apply a fixed mask to a position of your pdf, so for example, if in your pdf the page number is in a fixed position, and you hate it as much as i do, you can create a patch to mask that area on the slides.
+
 ## Features
 
 - **Full-Slide Pure RGB Inversion**: Every PDF page is rasterized to an RGBA bitmap and inverted pixel-by-pixel (`255 - R`, `255 - G`, `255 - B`)—including embedded screenshots, diagrams, and charts—so white slide backgrounds become pure black while dark text stays sharp.
 - **Instant Mode Toggle**: Switch between **Dark Mode (Inverted)** and **Normal Mode** with a toolbar button (or `D` / `I`) without re-rasterizing the PDF page.
 - **HiDPI-Aware Sharp Rendering**: Pages are rasterized dynamically at display scale (accounting for `pixels_per_point`) and quantized into 32px buckets for smooth zooming and window resizing.
-- **Slide Navigation**: Next/Previous buttons, direct slide-number jump box, and keyboard shortcuts (`ArrowLeft`/`ArrowRight`, `PageUp`/`PageDown`, `Space`, `Home`/`End`).
+- **Slide Navigation & Preview Sidebar**: Next/Previous buttons, direct slide-number jump box, keyboard shortcuts (`ArrowLeft`/`ArrowRight`, `PageUp`/`PageDown`, `Space`, `Home`/`End`), and a virtualized left **Slides** preview sidebar (`S` to toggle) with live thumbnails for instant jumping (hidden automatically in fullscreen).
+- **Fixed Resizable Background Mask Patches**: Click `+ Mask` (or press `M`) to place a resizable, movable patch matching the slide background color (`#000000` in Dark Mode, `#FFFFFF` in Normal Mode) anchored in slide-relative coordinates—ideal for hiding PowerPoint page numbers or corner logos across all slides. In standard view, patches show a visible border and corner resize handle (right-click to remove); in fullscreen, all borders disappear so the patch blends seamlessly into the slide.
 - **Zoom Controls**: `+` / `-` buttons, `Fit` reset, `Ctrl/Cmd + Scroll` (or trackpad pinch), and `Ctrl/Cmd + =/-/0`.
 - **OLED-Safe Fullscreen Mode**: Press `F11` (or `Alt+Enter` / the `Fullscreen` button) to enter borderless fullscreen with zero static UI elements—the OS window title bar, top toolbar, margins, and scrollbars are all hidden, leaving only the slide on a pure black background. Press `Esc` or `F11` to exit.
 - **Native File Picker & Drag-and-Drop**: Open local PDFs via the native OS dialog (`rfd`), drag-and-drop onto the window, or pass a file path on the command line.
@@ -58,6 +67,8 @@ cargo run --release -- path/to/lecture_slides.pdf
 | `Right` / `Down` / `PageDown` / `Space` | Next slide |
 | `Left` / `Up` / `PageUp` | Previous slide |
 | `Home` / `End` | First / last slide |
+| `S` | Show / hide slide preview sidebar |
+| `M` | Add or show / hide background mask patches |
 | `D` or `I` | Toggle Dark Mode (Inverted) / Normal Mode |
 | `F` or `Ctrl/Cmd + 0` | Fit slide to window (`100%`) |
 | `Ctrl/Cmd + +` / `Ctrl/Cmd + -` | Zoom in / out |
