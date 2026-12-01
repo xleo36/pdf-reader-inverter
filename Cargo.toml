@@ -1,0 +1,16 @@
+[package]
+name = "pdf-reader-inverter"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight native desktop PDF reader in Rust with full-slide RGB dark mode inversion for lecture slides"
+
+[dependencies]
+eframe = "0.31"
+pdfium-render = "0.8.37"
+rfd = "0.15"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

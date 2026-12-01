@@ -1,0 +1,9 @@
+/target
+*.dll
+*.so
+*.dylib
+libs/*.dll
+libs/*.so
+libs/*.dylib
+.DS_Store
+Thumbs.db
